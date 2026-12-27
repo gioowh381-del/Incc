@@ -1,1 +1,141 @@
+<!doctype html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ภารกิจล่าของ</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#101828;color:#fff;font-family:system-ui,sans-serif;text-align:center}
+main{max-width:480px;margin:auto;padding:16px}
+h1{margin:4px 0 8px;font-size:26px}
+#mission{font-size:28px;font-weight:700;margin:8px 0;color:#fde047}
+.cam{position:relative;aspect-ratio:3/4;background:#000;border-radius:16px;overflow:hidden}
+video{width:100%;height:100%;object-fit:cover}
+#ok{position:absolute;inset:0;display:none;place-items:center;background:#16a34ae6;font-size:56px;font-weight:800}
+.bar{height:12px;background:#344054;border-radius:8px;margin:10px 0;overflow:hidden}
+#fill{height:100%;width:0;background:#22c55e;transition:width .3s}
+button{font:inherit;font-weight:700;border:0;border-radius:12px;padding:14px 22px;margin:5px;background:#2563eb;color:#fff}
+button:disabled{opacity:.5}
+#skip{background:#475467;display:none}
+#status,#info{color:#cbd5e1;min-height:1.4em;margin:6px 0}
+</style>
+</head>
+<body>
+<main>
+<h1>🔍 ภารกิจล่าของ</h1>
+<div id="info">เดินหาของ 5 อย่าง แล้วส่องกล้องให้ระบบตรวจ</div>
+<div id="mission"></div>
+<div class="cam"><video id="video" playsinline muted></video><div id="ok">✅ OK!</div></div>
+<div class="bar"><div id="fill"></div></div>
+<div id="status">กดเริ่ม แล้วอนุญาตให้ใช้กล้อง</div>
+<button id="start">เริ่มเกม</button><button id="skip">ข้าม</button>
+</main>
 
+<script type="module">
+const ITEMS = [
+  ['พัดลม','an electric fan'],['เก้าอี้','a chair'],['ขวดน้ำ','a water bottle'],
+  ['รองเท้า','a shoe'],['แก้วน้ำ','a drinking cup'],['หนังสือ','a book'],
+  ['นาฬิกา','a clock or a watch'],['หมอน','a pillow'],['รีโมท','a remote control'],
+  ['ช้อน','a spoon'],['กระเป๋า','a bag'],['แปรงสีฟัน','a toothbrush']
+];
+// ตัวเลือกหลอก ช่วยไม่ให้ระบบตอบ OK ตอนส่องที่ว่าง
+const OTHERS = ['a wall','a floor','a ceiling','a person','a table','an empty room'];
+const LABELS = [...ITEMS.map(i => i[1]), ...OTHERS];
+const PASS = 0.45;   // ความมั่นใจขั้นต่ำ: ผ่านยากให้ลด ผ่านง่ายให้เพิ่ม
+
+const $ = id => document.getElementById(id);
+const video = $('video');
+const canvas = document.createElement('canvas');
+let classify, list = [], index = 0, score = 0, hits = 0, startTime = 0, round = 0, playing = false;
+
+async function openCamera() {
+  if (video.srcObject) return;
+  if (!navigator.mediaDevices?.getUserMedia) throw new Error('เปิดกล้องไม่ได้ ต้องเปิดเว็บผ่านลิงก์ https');
+  video.srcObject = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
+  await video.play();
+}
+
+async function loadModel() {
+  if (classify) return;
+  $('status').textContent = 'กำลังโหลดระบบสแกน (ครั้งแรกอาจนาน)...';
+  const { pipeline } = await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3');
+  classify = await pipeline('zero-shot-image-classification', 'Xenova/clip-vit-base-patch32', { dtype: 'q8' });
+}
+
+function showMission() {
+  hits = 0; round++;
+  $('fill').style.width = '0';
+  $('info').textContent = `ข้อ ${index + 1}/${list.length} · คะแนน ${score}`;
+  $('mission').textContent = `ไปหา "${list[index][0]}"`;
+}
+
+function next() {
+  $('ok').style.display = 'none';
+  index++;
+  if (index < list.length) { showMission(); return; }
+  playing = false;
+  const sec = Math.round((Date.now() - startTime) / 1000);
+  $('mission').textContent = '🏆 จบภารกิจ!';
+  $('info').textContent = `ได้ ${score}/${list.length} คะแนน ใช้เวลา ${sec} วินาที`;
+  $('status').textContent = '';
+  $('skip').style.display = 'none';
+  $('start').textContent = 'เล่นอีกครั้ง';
+  $('start').style.display = '';
+}
+
+async function scan() {
+  if (!playing) return;
+  if ($('ok').style.display !== 'grid' && video.videoWidth) {
+    const current = round;
+    canvas.width = 336;
+    canvas.height = Math.round(336 * video.videoHeight / video.videoWidth);
+    canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+    try {
+      const results = await classify(canvas.toDataURL('image/jpeg', 0.8), LABELS);
+      if (current === round && playing) {   // ทิ้งผลของข้อที่ผ่านหรือข้ามไปแล้ว
+        const target = list[index][1];
+        const value = results.find(r => r.label === target).score;
+        const match = results[0].label === target && value >= PASS;
+        hits = match ? hits + 1 : 0;
+        $('fill').style.width = Math.min(100, value / PASS * 100) + '%';
+        $('status').textContent = match ? 'เจอแล้ว ถือกล้องนิ่ง ๆ...' : 'กำลังสแกน... ส่องให้ของอยู่กลางจอ';
+        if (hits >= 2) {   // ต้องเจอติดกัน 2 ครั้ง
+          score++; round++;
+          $('ok').style.display = 'grid';
+          navigator.vibrate?.(200);
+          setTimeout(next, 1500);
+        }
+      }
+    } catch (e) {
+      $('status').textContent = 'สแกนผิดพลาด: ' + e.message;
+    }
+  }
+  setTimeout(scan, 400);
+}
+
+$('start').onclick = async () => {
+  $('start').disabled = true;
+  try {
+    await openCamera();
+    await loadModel();
+    list = [...ITEMS].sort(() => Math.random() - 0.5).slice(0, 5);
+    index = score = 0;
+    startTime = Date.now();
+    playing = true;
+    $('start').style.display = 'none';
+    $('skip').style.display = '';
+    showMission();
+    scan();
+  } catch (e) {
+    $('status').textContent = 'เริ่มไม่ได้: ' + e.message;
+  }
+  $('start').disabled = false;
+};
+
+$('skip').onclick = () => {
+  if ($('ok').style.display !== 'grid') next();
+};
+</script>
+</body>
+</html>
